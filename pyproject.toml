@@ -1,0 +1,117 @@
+[project]
+name = "claude-html-detector"
+version = "0.1.0"
+description = "A scraper and scanner to look for Claude font embeds in AO3 HTML pages"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "typer>=0.12.0",
+    "beautifulsoup4>=4.12.0",
+    "rich>=13.7.0",
+    "pydantic>=2.9.0",
+    "pydantic-settings>=2.4.0",
+    "pyyaml>=6.0.1",
+    "structlog>=24.1.0",
+    "orjson>=3.10.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-cov>=4.1.0",
+    "ruff>=0.5.0",
+    "mypy>=1.10.0",
+    "bandit>=1.7.0",
+    "deptry>=0.16.0",
+    "pip-audit>=2.7.0",
+    "types-beautifulsoup4>=4.12.0.20240511",
+    "types-PyYAML>=6.0.12.20240311",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = [
+  "E", "W",     # pycodestyle
+  "F",          # pyflakes
+  "B",          # bugbear
+  "I",          # isort
+  "UP",         # pyupgrade
+  "TRY",        # exception handling
+  "SIM",        # simplification
+  "FURB",       # refurb rules
+  "PIE",        # anti-elision
+  "ARG",        # unused arguments
+  "C901",       # cyclomatic complexity
+  "PLR0911",    # return limits
+  "PLR0912",    # branch limits
+  "PLR0913",    # argument limits
+  "PLR0915",    # statement limits
+  "S",          # security (bandit subset)
+  "TCH",        # type-checking imports
+  "D",          # pydocstyle
+  "RET",        # return simplification
+  "ERA",        # eradicated code
+  "FIX",        # FIXME/TODO detection
+  "TD",         # TODO formatting
+]
+ignore = [
+  "D100",  # missing docstring in public module
+  "D104",  # missing docstring in public package
+  "D107",  # missing docstring in __init__
+  "S101",  # assert is OK in tests (see per-file-ignores)
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.pylint]
+max-args = 5
+max-returns = 6
+max-branches = 12
+max-statements = 50
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = [
+  "S101",    # assert OK in tests
+  "D",       # docstrings optional in tests
+  "ARG001",  # unused arguments common in fixtures
+  "E501",    # line length check ignored for tests
+  "TRY003",  # exception messages in tests can be inline
+]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+disallow_untyped_defs = true
+disallow_any_generics = true
+disallow_incomplete_defs = true
+check_untyped_defs = true
+disallow_untyped_decorators = true
+warn_return_any = true
+warn_unused_configs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+no_implicit_optional = true
+strict_optional = true
+show_error_codes = true
+
+[tool.pytest.ini_options]
+filterwarnings = ["error::DeprecationWarning"]
+pythonpath = ["src"]
+
+[tool.coverage.run]
+branch = true
+relative_files = true
+
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "if __name__ == .__main__.:",
+    "if TYPE_CHECKING:",
+]
