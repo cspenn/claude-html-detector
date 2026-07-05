@@ -21,6 +21,45 @@ def _median(lst: list[int]) -> float:
     return (s[(n - 2) // 2] + s[n // 2]) / 2.0
 
 
+def _parse_json_list(raw: str | None) -> list[str]:
+    """Parse a JSON-encoded list column value, tolerating missing/invalid data."""
+    if not raw:
+        return []
+    try:
+        parsed: list[str] = json.loads(raw)
+    except json.JSONDecodeError:
+        return []
+    else:
+        return parsed
+
+
+def _row_to_work_data(row: sqlite3.Row, tools_flagged: Counter[str]) -> dict[str, Any]:
+    """Convert a scan row into its JSON-serializable work dict.
+
+    Also tallies any detected tools from a flagged row into tools_flagged.
+    """
+    detected_tools_list = _parse_json_list(row["detected_tools"])
+    if row["tag_detected"]:
+        for tool in detected_tools_list:
+            tools_flagged[tool] += 1
+
+    return {
+        "work_id": row["work_id"] or "",
+        "url": row["url"],
+        "title": row["title"] or "Unknown Title",
+        "author": row["author"] or "Anonymous",
+        "fandoms": row["fandoms"] or "Unknown Fandom",
+        "kudos": row["kudos"] or 0,
+        "comments": row["comments"] or 0,
+        "hits": row["hits"] or 0,
+        "tag_detected": bool(row["tag_detected"]),
+        "instances_count": row["instances_count"] or 0,
+        "time_stamp": row["time_stamp"],
+        "snippets": _parse_json_list(row["snippets"]),
+        "detected_tools": detected_tools_list,
+    }
+
+
 def _get_report_data(db_path: Path) -> dict[str, Any]:
     """Retrieve and aggregate statistics from the SQLite scan database."""
     # Fetch latest scan records for each unique work URL
@@ -31,7 +70,7 @@ def _get_report_data(db_path: Path) -> dict[str, Any]:
             """
             SELECT s1.id, s1.url, s1.tag_detected, s1.time_stamp, s1.work_id,
                    s1.title, s1.author, s1.fandoms, s1.kudos, s1.comments, s1.hits,
-                   s1.instances_count, s1.snippets
+                   s1.instances_count, s1.snippets, s1.detected_tools
             FROM scans s1
             INNER JOIN (
                 SELECT url, MAX(datetime(time_stamp)) as max_ts
@@ -71,33 +110,12 @@ def _get_report_data(db_path: Path) -> dict[str, Any]:
 
     top_flagged_authors = authors_flagged.most_common(5)
 
-    # Format work rows for JSON serialization in the HTML
-    works_data = []
-    for r in rows:
-        snippets_list = []
-        snippets_json = r["snippets"]
-        if snippets_json:
-            try:
-                snippets_list = json.loads(snippets_json)
-            except json.JSONDecodeError:
-                snippets_list = []
+    # AI tool attribution statistics, tallied while building works_data below
+    tools_flagged: Counter[str] = Counter()
+    works_data = [_row_to_work_data(r, tools_flagged) for r in rows]
 
-        works_data.append(
-            {
-                "work_id": r["work_id"] or "",
-                "url": r["url"],
-                "title": r["title"] or "Unknown Title",
-                "author": r["author"] or "Anonymous",
-                "fandoms": r["fandoms"] or "Unknown Fandom",
-                "kudos": r["kudos"] or 0,
-                "comments": r["comments"] or 0,
-                "hits": r["hits"] or 0,
-                "tag_detected": bool(r["tag_detected"]),
-                "instances_count": r["instances_count"] or 0,
-                "time_stamp": r["time_stamp"],
-                "snippets": snippets_list,
-            }
-        )
+    top_flagged_tools = tools_flagged.most_common()
+    max_tool_flags = top_flagged_tools[0][1] if top_flagged_tools else 1
 
     # Performance comparison statistics
     kudos_flagged = [w["kudos"] for w in works_data if w["tag_detected"]]
@@ -137,18 +155,20 @@ def _get_report_data(db_path: Path) -> dict[str, Any]:
         "top_flagged_fandoms": top_flagged_fandoms,
         "max_fandom_flags": max_fandom_flags,
         "top_flagged_authors": top_flagged_authors,
+        "top_flagged_tools": top_flagged_tools,
+        "max_tool_flags": max_tool_flags,
         "works_data": works_data,
         "comparison_stats": comparison_stats,
     }
 
 
-def _generate_fandom_bars(top_flagged_fandoms: list[tuple[str, int]], max_flags: int) -> str:
-    """Generate the horizontal bar chart elements for top fandoms."""
-    if not top_flagged_fandoms:
-        return "<p class='no-data'>No flagged fandoms found.</p>"
+def _generate_bar_chart(items: list[tuple[str, int]], max_flags: int, empty_message: str) -> str:
+    """Generate horizontal bar chart elements for a list of (label, count) pairs."""
+    if not items:
+        return f"<p class='no-data'>{html.escape(empty_message)}</p>"
 
     bars = []
-    for f_name, f_count in top_flagged_fandoms:
+    for f_name, f_count in items:
         pct = (f_count / max_flags) * 100
         bars.append(
             f'<div class="chart-bar-item">'
@@ -194,8 +214,11 @@ def generate_html_report(db_path: str | Path, output_path: str | Path) -> None:
         raise FileNotFoundError(str(db_path))
 
     data = _get_report_data(db_path)
-    fandom_chart_content = _generate_fandom_bars(
-        data["top_flagged_fandoms"], data["max_fandom_flags"]
+    fandom_chart_content = _generate_bar_chart(
+        data["top_flagged_fandoms"], data["max_fandom_flags"], "No flagged fandoms found."
+    )
+    tool_chart_content = _generate_bar_chart(
+        data["top_flagged_tools"], data["max_tool_flags"], "No AI tools detected."
     )
     author_list_content = _generate_author_list(data["top_flagged_authors"])
     works_json_str = json.dumps(data["works_data"])
@@ -227,7 +250,7 @@ def generate_html_report(db_path: str | Path, output_path: str | Path) -> None:
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Claude HTML Detector Summary Report</title>
+    <title>AO3 AI Formatting Detector Summary Report</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     {font_link}
@@ -587,6 +610,11 @@ def generate_html_report(db_path: str | Path, output_path: str | Path) -> None:
             gap: 0.5rem;
         }}
 
+        .snippet-tools {{
+            margin-top: 0;
+            margin-bottom: 0.75rem;
+        }}
+
         .work-tag {{
             font-size: 0.75rem;
             background: rgba(255, 255, 255, 0.05);
@@ -659,7 +687,7 @@ def generate_html_report(db_path: str | Path, output_path: str | Path) -> None:
 <body>
     <div class="container">
         <header>
-            <h1>Claude HTML Detector</h1>
+            <h1>AO3 AI Formatting Detector</h1>
             <p class="subtitle">Summary Scan Report Dashboard</p>
         </header>
 
@@ -682,7 +710,7 @@ def generate_html_report(db_path: str | Path, output_path: str | Path) -> None:
                 <span class="metric-value">{data["flag_rate"]:.1f}%</span>
             </div>
             <div class="card metric-card">
-                <span class="metric-label">Total Claude Paragraphs</span>
+                <span class="metric-label">Total AI Paragraphs</span>
                 <span class="metric-value" style="color: var(--accent-yellow);">
                     {data["total_instances"]}
                 </span>
@@ -734,6 +762,12 @@ def generate_html_report(db_path: str | Path, output_path: str | Path) -> None:
 
         <!-- Charts / Aggregate Lists -->
         <section class="charts-grid">
+            <div class="card">
+                <h3 class="card-title">Detections by AI Tool</h3>
+                <div class="chart-bars">
+                    {tool_chart_content}
+                </div>
+            </div>
             <div class="card">
                 <h3 class="card-title">Top Flagged Fandoms</h3>
                 <div class="chart-bars">
@@ -819,6 +853,10 @@ def generate_html_report(db_path: str | Path, output_path: str | Path) -> None:
                     .map(t => `<span class="work-tag">${{t}}</span>`)
                     .join(' ');
 
+                const toolTags = (work.detected_tools || [])
+                    .map(t => `<span class="work-tag">${{t}}</span>`)
+                    .join(' ');
+
                 const statsHtml = `
                     <div class="work-stats">
                         <span>❤️ <strong>${{work.kudos}}</strong> Kudos</span>
@@ -832,9 +870,13 @@ def generate_html_report(db_path: str | Path, output_path: str | Path) -> None:
                     const snippetBoxes = work.snippets
                         .map(s => `<div class="snippet-box">${{s}}</div>`)
                         .join('');
+                    const toolTagsHtml = toolTags
+                        ? `<div class="work-tags snippet-tools">${{toolTags}}</div>`
+                        : '';
                     snippetsHtml = `
                         <div class="snippets-drawer" id="drawer-${{work.work_id}}">
-                            <div class="snippets-title">Flagged Claude Paragraph Snippets:</div>
+                            <div class="snippets-title">Flagged AI Paragraph Snippets:</div>
+                            ${{toolTagsHtml}}
                             ${{snippetBoxes}}
                         </div>
                     `;

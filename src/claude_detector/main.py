@@ -1,4 +1,4 @@
-"""Main entrypoint for the Claude HTML Detector.
+"""Main entrypoint for the AO3 AI Formatting Detector.
 
 This module orchestrates the CLI app initialization and run loop.
 """

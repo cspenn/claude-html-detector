@@ -1,4 +1,4 @@
-# config.yml -- Claude HTML Detector settings
+# config.yml -- AO3 AI Formatting Detector settings
 
 app:
   user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
@@ -11,4 +11,14 @@ crawler:
 
 database:
   path: "scans.db"
+
+# AI chatbot copy-paste marker detectors.
+# NOTE: keep regex patterns single-quoted. YAML double-quoted strings treat
+# \b as an escape (backspace, 0x08) and would silently corrupt the regex.
+detectors:
+  - {tool: Claude,   match: class, pattern: '\bfont-claude-response-body\b'}
+  - {tool: DeepSeek, match: class, pattern: '\bds-markdown-paragraph\b'}
+  - {tool: Qwen,     match: class, pattern: 'qwen-(?:chat-)?markdown'}
+  - {tool: ChatGPT,  match: attrs, attributes: [data-start, data-end]}
+  - {tool: Gemini,   match: attrs, attributes: [data-path-to-node]}
 

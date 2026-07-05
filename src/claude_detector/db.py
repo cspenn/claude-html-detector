@@ -33,6 +33,7 @@ class ScanRecord(BaseModel):
     hits: int | None = None
     instances_count: int | None = None
     snippets: list[str] = []
+    detected_tools: list[str] = []
 
 
 def init_db(db_path: str | Path) -> None:
@@ -63,17 +64,17 @@ def init_db(db_path: str | Path) -> None:
                 comments INTEGER,
                 hits INTEGER,
                 instances_count INTEGER,
-                snippets TEXT
+                snippets TEXT,
+                detected_tools TEXT
             )
             """
         )
         # Lightweight migrations to add new columns if database pre-exists
-        for col in ["fandoms", "kudos", "comments", "hits"]:
+        text_columns = {"fandoms", "detected_tools"}
+        for col in ["fandoms", "kudos", "comments", "hits", "detected_tools"]:
             try:
-                if col == "fandoms":
-                    cursor.execute(f"ALTER TABLE scans ADD COLUMN {col} TEXT")
-                else:
-                    cursor.execute(f"ALTER TABLE scans ADD COLUMN {col} INTEGER")
+                col_type = "TEXT" if col in text_columns else "INTEGER"
+                cursor.execute(f"ALTER TABLE scans ADD COLUMN {col} {col_type}")
                 conn.commit()
             except sqlite3.OperationalError:
                 # Column already exists
@@ -82,6 +83,25 @@ def init_db(db_path: str | Path) -> None:
         # Create an index on url for faster check lookup
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_scans_url ON scans(url)")
         conn.commit()
+
+
+def _parse_json_list(raw: str | None) -> list[str]:
+    """Parse a JSON-encoded list column value, tolerating missing/invalid data.
+
+    Args:
+        raw: The raw JSON string stored in the database, or None.
+
+    Returns:
+        The decoded list of strings, or an empty list if raw is falsy or invalid.
+    """
+    if not raw:
+        return []
+    try:
+        parsed: list[str] = json.loads(raw)
+    except json.JSONDecodeError:
+        return []
+    else:
+        return parsed
 
 
 def get_last_scan(db_path: str | Path, url: str) -> ScanRecord | None:
@@ -101,7 +121,7 @@ def get_last_scan(db_path: str | Path, url: str) -> ScanRecord | None:
             """
             SELECT id, url, tag_detected, time_stamp, raw_html,
                    work_id, title, author, fandoms, kudos, comments, hits,
-                   instances_count, snippets
+                   instances_count, snippets, detected_tools
             FROM scans
             WHERE url = ?
             ORDER BY datetime(time_stamp) DESC
@@ -112,15 +132,6 @@ def get_last_scan(db_path: str | Path, url: str) -> ScanRecord | None:
         row = cursor.fetchone()
         if not row:
             return None
-
-        # Parse snippets list from JSON string
-        snippets_json = row["snippets"]
-        snippets_list: list[str] = []
-        if snippets_json:
-            try:
-                snippets_list = json.loads(snippets_json)
-            except json.JSONDecodeError:
-                snippets_list = []
 
         return ScanRecord(
             id=row["id"],
@@ -136,7 +147,8 @@ def get_last_scan(db_path: str | Path, url: str) -> ScanRecord | None:
             comments=row["comments"],
             hits=row["hits"],
             instances_count=row["instances_count"],
-            snippets=snippets_list,
+            snippets=_parse_json_list(row["snippets"]),
+            detected_tools=_parse_json_list(row["detected_tools"]),
         )
 
 
@@ -151,6 +163,7 @@ def save_scan(db_path: str | Path, url: str, result: ScanResult, raw_html: str) 
     """
     timestamp_utc = datetime.now(UTC).isoformat()
     snippets_str = json.dumps(result.snippets)
+    detected_tools_str = json.dumps(sorted(result.detected_tools))
 
     with sqlite3.connect(db_path) as conn:
         cursor = conn.cursor()
@@ -159,9 +172,9 @@ def save_scan(db_path: str | Path, url: str, result: ScanResult, raw_html: str) 
             INSERT INTO scans (
                 url, tag_detected, time_stamp, raw_html,
                 work_id, title, author, fandoms, kudos, comments, hits,
-                instances_count, snippets
+                instances_count, snippets, detected_tools
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 url,
@@ -177,6 +190,7 @@ def save_scan(db_path: str | Path, url: str, result: ScanResult, raw_html: str) 
                 result.hits,
                 result.instances_count,
                 snippets_str,
+                detected_tools_str,
             ),
         )
         conn.commit()
@@ -209,3 +223,76 @@ def is_scanned_within_24h(db_path: str | Path, url: str) -> ScanRecord | None:
         return None
 
     return None
+
+
+def get_scan_ids(db_path: str | Path) -> list[tuple[int, bool]]:
+    """Fetch all scan row ids and their current detection flag.
+
+    Materializes the full id list up front (rather than a streaming cursor)
+    so that per-row updates can safely run afterward on the same connection
+    without holding a read cursor open across a write, which SQLite's
+    default rollback-journal mode would reject with "database is locked".
+
+    Args:
+        db_path: Path to the SQLite database file.
+
+    Returns:
+        A list of (id, tag_detected) tuples for every row in the table.
+    """
+    with sqlite3.connect(db_path) as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT id, tag_detected FROM scans")
+        return [(row[0], bool(row[1])) for row in cursor.fetchall()]
+
+
+def get_raw_html(db_path: str | Path, scan_id: int) -> tuple[str | None, str] | None:
+    """Fetch the work_id and raw HTML for a single scan row.
+
+    Args:
+        db_path: Path to the SQLite database file.
+        scan_id: The primary key of the scan row to fetch.
+
+    Returns:
+        A tuple of (work_id, raw_html), or None if the row does not exist.
+    """
+    with sqlite3.connect(db_path) as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT work_id, raw_html FROM scans WHERE id = ?", (scan_id,))
+        row = cursor.fetchone()
+        if not row:
+            return None
+        return row[0], row[1]
+
+
+def update_scan_detection(db_path: str | Path, scan_id: int, result: ScanResult) -> None:
+    """Update the stored detection outcome for an existing scan row.
+
+    Only the detection-related columns are updated; raw_html and the AO3
+    metadata columns (title, author, fandoms, kudos, comments, hits) are
+    left untouched.
+
+    Args:
+        db_path: Path to the SQLite database file.
+        scan_id: The primary key of the scan row to update.
+        result: The freshly computed ScanResult to persist.
+    """
+    snippets_str = json.dumps(result.snippets)
+    detected_tools_str = json.dumps(sorted(result.detected_tools))
+
+    with sqlite3.connect(db_path) as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            UPDATE scans
+            SET tag_detected = ?, instances_count = ?, snippets = ?, detected_tools = ?
+            WHERE id = ?
+            """,
+            (
+                result.has_embed,
+                result.instances_count,
+                snippets_str,
+                detected_tools_str,
+                scan_id,
+            ),
+        )
+        conn.commit()

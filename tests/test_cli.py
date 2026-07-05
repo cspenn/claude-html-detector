@@ -343,6 +343,36 @@ def test_scan_single_work_cached(mock_check: MagicMock, mock_init: MagicMock) ->
     assert "Cached Snippet" in result.stdout
 
 
+@patch("claude_detector.cli.init_db")
+@patch("claude_detector.cli.is_scanned_within_24h")
+def test_scan_single_work_cached_naive_timestamp(
+    mock_check: MagicMock, mock_init: MagicMock
+) -> None:
+    """Tests the single-work cache-hit path handles a naive (tzinfo-less) timestamp."""
+    from claude_detector.db import ScanRecord
+
+    mock_check.return_value = ScanRecord(
+        id=1,
+        url="https://archiveofourown.org/works/81457401?view_full_work=true",
+        tag_detected=False,
+        time_stamp="2026-06-29T23:00:00",
+        raw_html="<html></html>",
+        work_id="81457401",
+        title="Cached Work",
+        author="Cached Author",
+        instances_count=0,
+        snippets=[],
+    )
+
+    result = runner.invoke(
+        app,
+        ["scan", "https://archiveofourown.org/works/81457401"],
+    )
+
+    assert result.exit_code == 0
+    assert "Cached Work" in result.stdout
+
+
 @patch("claude_detector.cli.fetch_tag_work_ids")
 @patch("claude_detector.cli.init_db")
 @patch("claude_detector.cli.is_scanned_within_24h")
@@ -360,7 +390,9 @@ def test_scan_tag_page_cached_crawl(
             id=1,
             url="https://archiveofourown.org/works/11111?view_full_work=true",
             tag_detected=False,
-            time_stamp="2026-06-29T23:00:00Z",
+            # Naive (tzinfo-less) timestamp: covers the tzinfo-replace branch
+            # in the tag-page crawl cache-hit path.
+            time_stamp="2026-06-29T23:00:00",
             raw_html="<html></html>",
             work_id="11111",
             title="Work One",
@@ -401,6 +433,125 @@ def test_scan_tag_page_cached_crawl(
     assert "[Cached] Detected 5 instances in 'Work Two'" in result.stdout
 
 
+@patch("claude_detector.cli.get_scan_ids")
+def test_rescan_no_stored_scans(mock_get_ids: MagicMock) -> None:
+    """Tests rescan output when the database has no stored rows."""
+    mock_get_ids.return_value = []
+
+    result = runner.invoke(app, ["rescan"])
+
+    assert result.exit_code == 0
+    assert "No stored scans found to rescan" in result.stdout
+
+
+@patch("claude_detector.cli.update_scan_detection")
+@patch("claude_detector.cli.scan_work_html")
+@patch("claude_detector.cli.get_raw_html")
+@patch("claude_detector.cli.get_scan_ids")
+def test_rescan_dry_run_does_not_write(
+    mock_get_ids: MagicMock,
+    mock_get_raw_html: MagicMock,
+    mock_scan: MagicMock,
+    mock_update: MagicMock,
+) -> None:
+    """Tests that --dry-run reports findings without persisting any changes."""
+    mock_get_ids.return_value = [(1, False), (2, True), (3, False)]
+    mock_get_raw_html.side_effect = [
+        ("11111", "<p class='ds-markdown-paragraph'>DeepSeek text</p>"),
+        ("22222", "<p class='font-claude-response-body'>Claude text</p>"),
+        ("33333", "<p>Nothing to see here.</p>"),
+    ]
+    mock_scan.side_effect = [
+        ScanResult(
+            work_id="11111",
+            title="T1",
+            author="A1",
+            has_embed=True,
+            instances_count=1,
+            snippets=["s"],
+            detected_tools=["DeepSeek"],
+        ),
+        ScanResult(
+            work_id="22222",
+            title="T2",
+            author="A2",
+            has_embed=True,
+            instances_count=1,
+            snippets=["s"],
+            detected_tools=["Claude"],
+        ),
+        ScanResult(
+            work_id="33333",
+            title="T3",
+            author="A3",
+            has_embed=False,
+            instances_count=0,
+            snippets=[],
+        ),
+    ]
+
+    result = runner.invoke(app, ["rescan", "--dry-run"])
+
+    assert result.exit_code == 0
+    assert "Rescanning 3 stored works" in result.stdout
+    assert "Dry run: no changes were written" in result.stdout
+    # Work 1 flipped from clean to flagged -- should be highlighted
+    assert "Newly flagged works" in result.stdout
+    assert "11111" in result.stdout
+    # Work 3 stayed clean and should not appear in the newly-flagged list
+    assert "33333" not in result.stdout
+    mock_update.assert_not_called()
+
+
+@patch("claude_detector.cli.update_scan_detection")
+@patch("claude_detector.cli.scan_work_html")
+@patch("claude_detector.cli.get_raw_html")
+@patch("claude_detector.cli.get_scan_ids")
+def test_rescan_writes_updates(
+    mock_get_ids: MagicMock,
+    mock_get_raw_html: MagicMock,
+    mock_scan: MagicMock,
+    mock_update: MagicMock,
+) -> None:
+    """Tests that rescan (without --dry-run) writes results via update_scan_detection."""
+    mock_get_ids.return_value = [(1, False)]
+    mock_get_raw_html.return_value = ("11111", "<p class='ds-markdown-paragraph'>text</p>")
+    mock_scan.return_value = ScanResult(
+        work_id="11111",
+        title="T1",
+        author="A1",
+        has_embed=True,
+        instances_count=1,
+        snippets=["s"],
+        detected_tools=["DeepSeek"],
+    )
+
+    result = runner.invoke(app, ["rescan"])
+
+    assert result.exit_code == 0
+    assert "Database updated with rescan results" in result.stdout
+    assert "DeepSeek" in result.stdout
+    mock_update.assert_called_once_with("scans.db", 1, mock_scan.return_value)
+
+
+@patch("claude_detector.cli.update_scan_detection")
+@patch("claude_detector.cli.get_raw_html")
+@patch("claude_detector.cli.get_scan_ids")
+def test_rescan_skips_missing_rows(
+    mock_get_ids: MagicMock,
+    mock_get_raw_html: MagicMock,
+    mock_update: MagicMock,
+) -> None:
+    """Tests that a row whose raw HTML has vanished is skipped without error."""
+    mock_get_ids.return_value = [(1, False)]
+    mock_get_raw_html.return_value = None
+
+    result = runner.invoke(app, ["rescan"])
+
+    assert result.exit_code == 0
+    mock_update.assert_not_called()
+
+
 @patch("claude_detector.cli.generate_html_report")
 def test_cli_report_command_success(mock_report: MagicMock) -> None:
     """Tests executing the CLI report command successfully."""
@@ -428,8 +579,10 @@ def test_scan_default_does_not_call_configure_logging(monkeypatch: pytest.Monkey
 
     monkeypatch.setattr("claude_detector.cli.configure_logging", fake_configure)
 
-    with patch("claude_detector.cli.fetch_url") as mock_fetch, \
-         patch("claude_detector.cli.scan_work_html") as mock_scan:
+    with (
+        patch("claude_detector.cli.fetch_url") as mock_fetch,
+        patch("claude_detector.cli.scan_work_html") as mock_scan,
+    ):
         mock_fetch.return_value = (200, "<html></html>")
         mock_scan.return_value = ScanResult(
             work_id="81457401",
@@ -439,9 +592,7 @@ def test_scan_default_does_not_call_configure_logging(monkeypatch: pytest.Monkey
             instances_count=0,
             snippets=[],
         )
-        result = runner.invoke(
-            app, ["scan", "https://archiveofourown.org/works/81457401"]
-        )
+        result = runner.invoke(app, ["scan", "https://archiveofourown.org/works/81457401"])
 
     assert result.exit_code == 0
     assert called == [False]
@@ -464,15 +615,30 @@ def test_scan_verbose_emits_lifecycle_logs(
         snippets=["s"],
     )
 
-    with structlog.testing.capture_logs() as logs:
-        result = runner.invoke(
-            app,
-            [
-                "scan",
-                "https://archiveofourown.org/works/81457401",
-                "--verbose",
-            ],
-        )
+    # configure_logging() calls structlog.configure() internally to apply the
+    # --verbose flag's log level/renderer. If it ran again from inside the
+    # `with` block below, it would replace (and disable) capture_logs()'s
+    # temporary LogCapture processor. So: apply the real verbose config once
+    # up front, then patch the CLI's call to configure_logging to a no-op for
+    # the duration of the invocation, leaving capture_logs() in control.
+    from claude_detector.logging_config import configure_logging as real_configure_logging
+
+    real_configure_logging(verbose=True)
+    try:
+        with (
+            patch("claude_detector.cli.configure_logging"),
+            structlog.testing.capture_logs() as logs,
+        ):
+            result = runner.invoke(
+                app,
+                [
+                    "scan",
+                    "https://archiveofourown.org/works/81457401",
+                    "--verbose",
+                ],
+            )
+    finally:
+        structlog.reset_defaults()
 
     assert result.exit_code == 0
     events = [entry["event"] for entry in logs]

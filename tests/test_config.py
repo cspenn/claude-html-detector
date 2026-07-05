@@ -4,9 +4,16 @@ import os
 import tempfile
 from unittest.mock import MagicMock
 
+import pytest
+from pydantic import ValidationError
 from pydantic_settings import BaseSettings
 
-from claude_detector.config import YamlConfigSettingsSource, get_settings
+from claude_detector.config import (
+    DetectorConfig,
+    YamlConfigSettingsSource,
+    default_detectors,
+    get_settings,
+)
 
 
 def test_yaml_config_settings_source() -> None:
@@ -56,3 +63,43 @@ def test_get_settings() -> None:
         MagicMock(),
     )
     assert len(sources) == 3
+
+
+def test_default_detectors_covers_all_known_tools() -> None:
+    """Tests that the built-in detector set covers all five known AI tools."""
+    detectors = default_detectors()
+    tools = {d.tool for d in detectors}
+    assert tools == {"Claude", "DeepSeek", "Qwen", "ChatGPT", "Gemini"}
+
+
+def test_detector_config_class_match_valid() -> None:
+    """Tests a valid class-based detector config."""
+    detector = DetectorConfig(tool="Claude", match="class", pattern=r"\bfoo\b")
+    assert detector.pattern == r"\bfoo\b"
+    assert detector.attributes == []
+
+
+def test_detector_config_attrs_match_valid() -> None:
+    """Tests a valid attrs-based detector config."""
+    detector = DetectorConfig(tool="ChatGPT", match="attrs", attributes=["data-start"])
+    assert detector.attributes == ["data-start"]
+    assert detector.pattern is None
+
+
+def test_detector_config_class_match_requires_pattern() -> None:
+    """Tests that a class-match detector without a pattern raises a validation error."""
+    with pytest.raises(ValidationError, match="requires 'pattern'"):
+        DetectorConfig(tool="Bad", match="class")
+
+
+def test_detector_config_attrs_match_requires_attributes() -> None:
+    """Tests that an attrs-match detector without attributes raises a validation error."""
+    with pytest.raises(ValidationError, match="requires non-empty 'attributes'"):
+        DetectorConfig(tool="Bad", match="attrs")
+
+
+def test_app_settings_loads_detectors_from_config() -> None:
+    """Tests that AppSettings exposes the detector list loaded from config.yml."""
+    settings = get_settings()
+    tools = {d.tool for d in settings.detectors}
+    assert tools == {"Claude", "DeepSeek", "Qwen", "ChatGPT", "Gemini"}

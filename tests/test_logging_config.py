@@ -44,8 +44,8 @@ def test_configure_logging_verbose_emits_info() -> None:
 
 
 def test_configure_logging_orjson_wired() -> None:
-    """The processor chain contains a JSONRenderer with orjson serializer."""
-    configure_logging(verbose=True)
+    """The default (non-verbose) processor chain renders JSON via orjson."""
+    configure_logging(verbose=False)
     cfg = structlog.get_config()
     processors: list[Processor] = cfg["processors"]
 
@@ -56,3 +56,35 @@ def test_configure_logging_orjson_wired() -> None:
     assert len(json_renderers) == 1, "expected exactly one JSONRenderer in chain"
     renderer = json_renderers[0]
     assert renderer._dumps is orjson.dumps  # structlog stores serializer as _dumps
+
+
+def test_configure_logging_verbose_has_no_json_renderer() -> None:
+    """Verbose mode must not chain JSONRenderer ahead of ConsoleRenderer.
+
+    Regression test: JSONRenderer is a terminal renderer that converts the
+    event dict into its final (bytes) output. Chaining a second terminal
+    renderer (ConsoleRenderer) after it crashes with
+    AttributeError: 'bytes' object has no attribute 'pop'.
+    """
+    configure_logging(verbose=True)
+    cfg = structlog.get_config()
+    processors: list[Processor] = cfg["processors"]
+
+    from structlog.processors import JSONRenderer
+
+    assert not any(isinstance(p, JSONRenderer) for p in processors)
+
+
+def test_configure_logging_verbose_console_render_does_not_crash(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Regression test: verbose logging must actually render without raising.
+
+    Uses the real configured processor chain (not structlog.testing.capture_logs,
+    which bypasses configured processors entirely) so this exercises exactly
+    what production `--verbose` runs do.
+    """
+    configure_logging(verbose=True)
+    structlog.get_logger().info("test.event", work_id="12345")
+    captured = capsys.readouterr()
+    assert "test.event" in captured.err

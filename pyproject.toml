@@ -1,7 +1,7 @@
 [project]
 name = "claude-html-detector"
 version = "0.1.0"
-description = "A scraper and scanner to look for Claude font embeds in AO3 HTML pages"
+description = "AO3 AI Formatting Detector: a scraper and scanner to detect AI chatbot copy-paste formatting artifacts (Claude, ChatGPT, DeepSeek, Gemini, Qwen) in AO3 HTML pages"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [

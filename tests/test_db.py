@@ -7,7 +7,15 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from claude_detector.db import get_last_scan, init_db, is_scanned_within_24h, save_scan
+from claude_detector.db import (
+    get_last_scan,
+    get_raw_html,
+    get_scan_ids,
+    init_db,
+    is_scanned_within_24h,
+    save_scan,
+    update_scan_detection,
+)
 from claude_detector.scanner import ScanResult
 
 
@@ -37,6 +45,7 @@ def test_db_init_and_operations(temp_db_path: str) -> None:
         has_embed=True,
         instances_count=3,
         snippets=["Snippet 1", "Snippet 2"],
+        detected_tools=["Claude"],
     )
     raw_html = "<html>test</html>"
 
@@ -59,6 +68,7 @@ def test_db_init_and_operations(temp_db_path: str) -> None:
     assert record.hits == 200
     assert record.instances_count == 3
     assert record.snippets == ["Snippet 1", "Snippet 2"]
+    assert record.detected_tools == ["Claude"]
     assert record.raw_html == raw_html
 
     # Check 24 hour caching logic
@@ -262,3 +272,98 @@ def test_db_migration_older_schema(temp_db_path: str) -> None:
     assert record.kudos == 10
     assert record.comments == 1
     assert record.hits == 100
+    # The detected_tools column is also added by the migration and defaults to empty
+    assert record.detected_tools == []
+
+
+def test_detected_tools_round_trip(temp_db_path: str) -> None:
+    """Tests that detected_tools is saved and retrieved correctly, sorted."""
+    init_db(temp_db_path)
+    url = "https://archiveofourown.org/works/54321"
+    result = ScanResult(
+        work_id="54321",
+        title="Multi-Tool Work",
+        author="Author",
+        has_embed=True,
+        instances_count=2,
+        snippets=["a", "b"],
+        detected_tools=["DeepSeek", "Claude"],
+    )
+    save_scan(temp_db_path, url, result, "<html></html>")
+
+    record = get_last_scan(temp_db_path, url)
+    assert record is not None
+    # save_scan sorts detected_tools before persisting
+    assert record.detected_tools == ["Claude", "DeepSeek"]
+
+
+def test_get_scan_ids_and_get_raw_html(temp_db_path: str) -> None:
+    """Tests fetching all scan ids/flags and per-id raw HTML lookups."""
+    init_db(temp_db_path)
+    result = ScanResult(
+        work_id="1",
+        title="Title",
+        author="Author",
+        has_embed=False,
+        instances_count=0,
+        snippets=[],
+    )
+    save_scan(temp_db_path, "https://archiveofourown.org/works/1", result, "<p>one</p>")
+    save_scan(temp_db_path, "https://archiveofourown.org/works/2", result, "<p>two</p>")
+
+    ids = get_scan_ids(temp_db_path)
+    assert len(ids) == 2
+    assert all(isinstance(scan_id, int) and tag_detected is False for scan_id, tag_detected in ids)
+
+    first_id = ids[0][0]
+    fetched = get_raw_html(temp_db_path, first_id)
+    assert fetched is not None
+    work_id, raw_html = fetched
+    assert work_id == "1"
+    assert raw_html == "<p>one</p>"
+
+
+def test_get_raw_html_missing_row(temp_db_path: str) -> None:
+    """Tests that get_raw_html returns None for a nonexistent row id."""
+    init_db(temp_db_path)
+    assert get_raw_html(temp_db_path, 999) is None
+
+
+def test_update_scan_detection(temp_db_path: str) -> None:
+    """Tests that update_scan_detection refreshes detection columns without touching raw_html."""
+    init_db(temp_db_path)
+    url = "https://archiveofourown.org/works/1"
+    original = ScanResult(
+        work_id="1",
+        title="Title",
+        author="Author",
+        has_embed=False,
+        instances_count=0,
+        snippets=[],
+        detected_tools=[],
+    )
+    save_scan(temp_db_path, url, original, "<p>original html</p>")
+
+    ids = get_scan_ids(temp_db_path)
+    scan_id = ids[0][0]
+
+    updated = ScanResult(
+        work_id="1",
+        title="Title",
+        author="Author",
+        has_embed=True,
+        instances_count=1,
+        snippets=["copied text"],
+        detected_tools=["DeepSeek"],
+    )
+    update_scan_detection(temp_db_path, scan_id, updated)
+
+    record = get_last_scan(temp_db_path, url)
+    assert record is not None
+    assert record.tag_detected is True
+    assert record.instances_count == 1
+    assert record.snippets == ["copied text"]
+    assert record.detected_tools == ["DeepSeek"]
+    # raw_html and metadata are untouched by update_scan_detection
+    assert record.raw_html == "<p>original html</p>"
+    assert record.title == "Title"

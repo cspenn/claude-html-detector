@@ -1,4 +1,4 @@
-"""Structlog configuration for the Claude HTML Detector."""
+"""Structlog configuration for the AO3 AI Formatting Detector."""
 
 from __future__ import annotations
 
@@ -14,16 +14,19 @@ if TYPE_CHECKING:
 
 
 def _build_shared_processors() -> list[Processor]:
-    """Processors common to every log level."""
+    """Processors common to every log level, excluding the terminal renderer.
+
+    A terminal renderer (JSONRenderer or ConsoleRenderer) must be added last
+    and exactly once by the caller. Chaining two terminal renderers back to
+    back is invalid: the first one converts the event dict into its final
+    output type (e.g. bytes), and the second one would then receive that
+    output instead of a dict and crash.
+    """
     return [
         structlog.contextvars.merge_contextvars,
         structlog.processors.add_log_level,
         structlog.processors.TimeStamper(fmt="iso", utc=True),
         structlog.processors.StackInfoRenderer(),
-        # orjson is wired here per docs/rules-python.md §3.6.
-        # It is not used in console mode, but its presence is asserted by
-        # tests/test_logging_config.py::test_configure_logging_orjson_wired.
-        structlog.processors.JSONRenderer(serializer=orjson.dumps),
     ]
 
 
@@ -32,17 +35,21 @@ def configure_logging(verbose: bool) -> None:
 
     Args:
         verbose: If True, emit INFO-level events to stderr with colors.
-            If False, suppress INFO events (only WARNING+ are shown).
+            If False, suppress INFO events (only WARNING+ are shown, rendered
+            as JSON).
     """
     shared_processors = _build_shared_processors()
 
     if verbose:
         level = logging.INFO
         renderer: Processor = structlog.dev.ConsoleRenderer(colors=True)
-        processors: list[Processor] = [*shared_processors, renderer]
     else:
         level = logging.WARNING
-        processors = shared_processors
+        # orjson is wired here per docs/rules-python.md §3.6, as the terminal
+        # renderer for the default (non-verbose) machine-readable JSON path.
+        renderer = structlog.processors.JSONRenderer(serializer=orjson.dumps)
+
+    processors: list[Processor] = [*shared_processors, renderer]
 
     structlog.configure(
         processors=processors,
